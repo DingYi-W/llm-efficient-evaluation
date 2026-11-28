@@ -1,0 +1,47 @@
+{
+  "seed": 20241118,
+  "repeats": 1000,
+  "budgets": [
+    100,
+    200,
+    500,
+    1000,
+    2000
+  ],
+  "partitions": [
+    {
+      "split": "temporal",
+      "historical": 295,
+      "target": 100
+    },
+    {
+      "split": "publisher_reference",
+      "historical": 295,
+      "target": 31
+    },
+    {
+      "split": "publisher_holdout",
+      "historical": 247,
+      "target": 31
+    }
+  ],
+  "transfer_publishers": [
+    "chargoddard",
+    "diffnamehard",
+    "jeonsworld",
+    "jondurbin",
+    "knutjaegersberg",
+    "locutusque",
+    "maywell",
+    "mihaiii",
+    "nousresearch",
+    "openbuddy",
+    "rishiraj",
+    "rombodawg",
+    "sanjiwatsuki",
+    "sao10k",
+    "wang7776",
+    "weyaxi"
+  ],
+  "runtime_seconds": 262.92
+}

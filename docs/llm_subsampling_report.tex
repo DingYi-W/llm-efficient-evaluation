@@ -1,0 +1,398 @@
+% !TeX program = xelatex
+\documentclass[UTF8,zihao=-4,a4paper]{ctexart}
+\usepackage[margin=23mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx,booktabs}
+\usepackage{caption}
+\usepackage[hidelinks,unicode]{hyperref}
+
+\hypersetup{pdftitle={基于最优子采样的大语言模型高效评测},pdfauthor={王丁一}}
+\graphicspath{{results/figures/}{../results/figures/}}
+\ctexset{
+  section={format=\Large\bfseries,beforeskip=1.0ex,afterskip=0.8ex},
+  subsection={format=\normalsize\bfseries,beforeskip=1.0ex,afterskip=0.45ex}
+}
+\captionsetup{font=small,labelfont=bf,skip=5pt,hypcap=false}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{3pt}
+\renewcommand{\arraystretch}{1.08}
+\setlength{\tabcolsep}{6pt}
+\raggedbottom
+\pagestyle{plain}
+\title{基于最优子采样的大语言模型高效评测\\[0.5em]
+  \large Efficient LLM Evaluation via Optimal Subsampling}
+\author{王丁一}
+\date{}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\logit}{\operatorname{logit}}
+\newcommand{\ors}{最优残差抽样}
+\newcommand{\reportfigure}[4][\linewidth]{%
+  \par\medskip\noindent
+  \begin{minipage}{\linewidth}\centering
+  \includegraphics[width=#1]{#2}\par
+  \captionof{figure}{#3}\label{#4}
+  \end{minipage}\par
+}
+
+\begin{document}
+\maketitle
+
+\subsection*{摘要}
+
+在固定评测协议与预算下，本文研究如何利用部分逐题得分估计大语言模型的全题库准确率。
+所提方法以历史模型的逐题表现构造辅助预测，利用预算内的先导样本校准目标模型，
+再根据估计的残差二阶矩分配第二阶段抽样概率。给定已观测的先导样本，
+按具有完整支持的实际概率校正残差，可得到固定题库准确率的设计无偏估计。
+实验基于 395 个模型在 MMLU 测试集上的归档得分，
+其中 100 个模型用于时间留出评估。当每模型名义样本量为 \(n=500\) 时，
+\ors{}的均方根误差（RMSE）为 1.60 个百分点，较均匀无放回抽样低 48.9\%，
+较采用相同先导校准与残差校正的学科等权方案低 5.8\%。
+名义水平为 95\% 的区间取得 94.96\% 的经验覆盖率。
+在 \(n=200\) 时，该方法以平均 198.6 道不同题获得低于均匀无放回评测 500 道题的误差。
+这些结果量化了子采样用于例行复评的潜在题量收益，也揭示了近似并列排名和辅助预测误设的局限。
+
+\section{问题背景}
+\label{sec:background}
+
+标准化的大语言模型评测通常先确定任务、提示模板与评分规则，再对模型输出进行逐题评分和汇总~\cite{helm}。
+对同一题库的多个模型或模型版本反复执行全量评测，推理工作量随模型数和题量增加。
+本文将题库与评分规则视为给定，关注逐题推理的任务分配及其后的总体估计。
+统计目标是在预算约束下估计预先规定的基准分数，并量化由抽样产生的误差。
+
+已有做法包括全量评测、均匀或分层概率抽样，以及使用历史响应构建固定代表题集。
+分层抽样利用学科结构分配样本量~\cite{neyman}。
+主动测试依据辅助信息选择评测样例，并对选择偏差进行校正~\cite{kossen}。
+缩减型基准通过代表题选择或项目反应理论，用少量题目估计完整基准的表现~\cite{tinybenchmarks}。
+
+学科等权准确率赋予不同题量学科以相同权重，均匀抽题可能使题量较小的学科信息不足。
+本文先用历史表现预测题目得分，再把第二阶段预算向指标权重较大且预测风险较高的题目倾斜。
+给定先导信息，残差校正保留设计无偏性。实验区分权重匹配、残差校正和风险分配的收益，
+并检验准确率估计的改善能在多大程度上转化为更精确的模型比较。
+
+\clearpage
+\section{数据和模型}
+\label{sec:data}
+
+MMLU 是覆盖 57 个学科的多项选择基准~\cite{mmlu}。
+实验使用 Open LLM Leaderboard 的 MMLU 五样例（5-shot）评测归档，
+包含 395 个模型在 14,042 道测试题上的二元正确性标签~\cite{archive,leaderboard}。
+依据归档配套教程定义的时间留出划分，使用 295 个历史模型估计辅助信息，
+对其后留出的 100 个模型进行评估。各目标模型的全量得分仅用于计算有限总体真值和实验误差。
+数据版本及校验值见附录。
+
+对一个目标模型，令 \(y_i\in\{0,1\}\) 为题目 \(i\) 的固定得分。
+题库按 \(H=57\) 个学科分层，第 \(h\) 层大小为 \(N_h\)，
+总题数为 \(N=\sum_hN_h\)。以 \(h(i)\) 表示题目所属学科，
+本文的估计目标为学科等权准确率~\cite{tinybenchmarks}
+\begin{equation}
+  \mu=\frac{1}{H}\sum_{h=1}^{H}\frac{1}{N_h}\sum_{i\in h}y_i
+      =\sum_{i=1}^{N}w_i y_i,\qquad w_i=\frac{1}{H N_{h(i)}}.
+  \label{eq:estimand}
+\end{equation}
+实验将同一协议下的目标模型得分视为固定量。设计期望与方差仅对抽样随机性定义，
+推断目标限于该有限题库的准确率。
+
+\section{方法}
+\label{sec:methods}
+
+\subsection{概率抽样与固定题集基准}
+
+均匀有放回与均匀无放回方案均取 \(z_i=Nw_i y_i\) 的样本均值。
+对应该均值的方差估计分别为 \(s_z^2/n\) 与 \((1-n/N)s_z^2/n\)，
+其中 \(s_z^2\) 为样本方差。学科等权有放回方案按 \(w_i\) 选择题目，
+此时二元得分的样本均值即可估计式~\eqref{eq:estimand}。
+
+分层方案在各学科内独立无放回抽样，并将学科样本均值作等权汇总。
+令 \(W_h=1/H\)，\(S_h^2\) 为层内有限总体方差，则该估计量的设计方差为
+\(\sum_h W_h^2(1-n_h/N_h)S_h^2/n_h\)。
+等额分层尽量平均分配各层样本量。Neyman 分配满足 \(n_h\propto W_h S_h\)~\cite{neyman}，
+其中 \(S_h\) 由历史模型的层内方差估计。整数分配要求每层至少一题，
+单题层的区间计算采用二元方差上界 \(N_h/[4(N_h-1)]\)。
+聚类锚点基准根据历史模型作答向量构造固定题集~\cite{tinybenchmarks}。
+本文使用 MiniBatchKMeans，每个非空簇选择一道代表题，以簇内题目的总体权重之和加权。
+每档预算使用同一面板。
+
+\subsection{模型辅助预测与先导校准}
+
+令 \(L\) 为历史模型数，\(c_i\) 为历史模型在第 \(i\) 题上的正确次数，
+基础辅助概率为 \(p_i^0=(c_i+1)/(L+2)\)。
+模型辅助估计将全题库的辅助预测总量与从样本估计的残差总量相加~\cite{ppi}。
+例如，不含先导校准的均匀无放回方案以 \(m_i=p_i^0\) 为辅助预测，
+用样本 \(S\) 上 \(Nw_i(y_i-m_i)\) 的均值校正 \(\sum_i w_i m_i\)。
+
+在两阶段方案中，第一阶段均匀无放回选取先导样本 \(P\)，大小为
+\(k=\min\{\lfloor n/5\rfloor,50\}\)，并计入每模型的名义预算 \(n\)。
+仅依据 \(P\) 上的目标标签拟合带 \(2b^2\) 惩罚的逻辑回归截距 \(b\)，
+得到 \(m_i=\logit^{-1}(\logit(p_i^0)+b)\)。
+实现将截距映射到 \([-8,8]\) 上步长为 0.02 的网格，并在计算辅助总量及样本预测值时使用同一网格点。
+
+\clearpage
+\subsection{两阶段残差校正与设计无偏性}
+\label{sec:estimator}
+
+令 \(\mathcal F\) 为历史信息和已观测先导数据所生成的 \(\sigma\)-域，
+令 \(A=P^{\mathrm c}\)、\(t=n-k\ge1\) 及 \(r_i=y_i-m_i\)。
+给定 \(\mathcal F\)，在非空的 \(A\) 上按实际概率 \(q_i>0\) 独立有放回抽取
+\(I_1,\ldots,I_t\)，其中 \(\sum_{i\in A}q_i=1\)。Hansen--Hurwitz 加权给出~\cite{hansenhurwitz}
+\begin{equation}
+  \widehat\mu
+  =\sum_i w_i m_i+\sum_{i\in P}w_i r_i
+       +\frac{1}{t}\sum_{j=1}^{t}\frac{w_{I_j}r_{I_j}}{q_{I_j}}.
+  \label{eq:hh}
+\end{equation}
+令 \(Z_j=w_{I_j}r_{I_j}/q_{I_j}\)。固定有限总体得分后，
+\(\E_d(Z_j\mid\mathcal F)=\sum_{i\in A}q_i(w_i r_i/q_i)=\sum_{i\in A}w_i r_i\)。
+将其代入式~\eqref{eq:hh}，得到 \(\E_d(\widehat\mu\mid\mathcal F)=\mu\)，
+再对先导抽样取期望，得到无条件的设计无偏性。由独立性及 \(Z_j\) 的二阶矩可得
+\begin{equation}
+  \Var_d(\widehat\mu\mid\mathcal F)
+  =\frac1t\left\{\sum_{i\in A}\frac{w_i^2r_i^2}{q_i}
+              -\left(\sum_{i\in A}w_i r_i\right)^2\right\}.
+  \label{eq:conditional-variance}
+\end{equation}
+当 \(t\ge2\) 时，使用 \(Z_j\) 的样本方差除以 \(t\) 估计式~\eqref{eq:conditional-variance}，
+并采用正态近似构造区间。两种对照共用先导预测。一种在 \(A\) 上均匀无放回，
+取 \(|A|w_i r_i\) 的样本均值并作有限总体校正。另一种在 \(A\) 上按 \(q_i\propto w_i\) 有放回抽样。
+
+\subsection{残差二阶矩与概率分配}
+
+为选择第二阶段概率，引入补集残差的工作模型，令
+\(a_i=\E_{\mathrm{mod}}(r_i^2\mid\mathcal F)\)。
+对式~\eqref{eq:conditional-variance} 取工作模型下的条件期望，
+其与 \(q_i\) 有关的部分为 \(\sum_{i\in A}w_i^2a_i/q_i\)。
+若各 \(a_i>0\)，在严格正的概率单纯形上，唯一最优分配为
+\begin{equation}
+  q_i^\star=\frac{w_i\sqrt{a_i}}{\sum_{\ell\in A}w_\ell\sqrt{a_\ell}} .
+  \label{eq:optimal}
+\end{equation}
+实际分配使用历史代理 \(\widehat a_i\)。对每个历史模型，从基础概率估计中排除该模型，
+再利用该模型的全部历史标签校准截距。逐题平均平方残差向同学科、同难度组均值收缩，
+二者权重分别为 80\% 和 20\%。难度组按历史正确率划分为五个等宽区间。
+在完整题库上将 \(w_i\sqrt{\widehat a_i}\) 归一化所得分布记为 \(g_i\)，
+令 \(\tilde q_i=0.9g_i+0.1w_i\)，则 \(q_i=\tilde q_i/\sum_{\ell\in A}\tilde q_\ell\)（\(i\in A\)）。
+混合分量确保实际概率正值，历史代理的精度则影响方差收益。
+式~\eqref{eq:optimal} 的证明及边界情况见附录~\ref{app:optimum}。
+
+\subsection{评测预算与比较指标}
+
+每模型的名义样本量 \(n\) 取 100、200、500、1,000 和 2,000。
+各随机设计在每档预算下重复 1,000 次，按去重后的模型--题目对计量目标评分量，包括先导题。
+按模型等权汇总偏差、方差、均方误差（MSE）及区间指标。
+总体 RMSE 为汇总 MSE 的平方根，相对效率为均匀无放回的 MSE 与指定方法的 MSE 之比。
+固定面板按模型汇总点估计误差及排序表现。
+
+\clearpage
+\section{实验结果分析}
+\label{sec:results}
+
+\subsection{准确率估计与方差缩减}
+
+\begingroup
+\centering\small
+\renewcommand{\arraystretch}{1.04}
+\captionof{table}{不同名义样本量下的准确率 RMSE（百分点）}
+\label{tab:rmse}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+方法 & \(n=100\) & \(n=200\) & \(n=500\) & \(n=1{,}000\) & \(n=2{,}000\) \\
+\midrule
+均匀有放回 & 7.03 & 5.07 & 3.11 & 2.28 & 1.61 \\
+均匀无放回 & 7.10 & 5.03 & 3.13 & 2.16 & 1.52 \\
+学科等权有放回 & 4.64 & 3.37 & 2.11 & 1.50 & 1.05 \\
+等额分层 & 4.67 & 3.13 & 1.95 & 1.35 & 0.89 \\
+Neyman 分配 & 4.54 & 3.13 & 1.93 & 1.33 & 0.89 \\
+模型辅助无放回 & 4.50 & 3.14 & 1.98 & 1.39 & 0.94 \\
+先导校准的模型辅助无放回 & 4.95 & 3.45 & 2.04 & 1.39 & 0.93 \\
+先导校准的模型辅助学科等权有放回 & 4.04 & 2.86 & 1.70 & 1.17 & 0.81 \\
+\ors & 3.80 & 2.71 & \textbf{1.60} & \textbf{1.10} & \textbf{0.77} \\
+历史正确性锚点 & \textbf{2.57} & \textbf{2.37} & 2.47 & 2.58 & 2.12 \\
+\bottomrule
+\end{tabular*}\par
+\endgroup
+
+表~\ref{tab:rmse}显示，当 \(n=500\) 时，均匀有放回与学科等权有放回
+的 RMSE 分别为 3.11 与 2.11 个百分点。两种方案都采用有放回抽样，约 1.00 个百分点的差异反映了抽样分布与指标权重匹配的收益。
+加入模型辅助校正后，学科等权方案的 RMSE 为 1.70。进一步按残差风险分配概率，
+在保持先导校准与校正公式一致的比较中，RMSE 降至 1.60，相对下降 5.8\%。
+此时，以均匀无放回为参照的 MSE 相对效率为 3.83。
+
+\reportfigure[.96\linewidth]{01_accuracy_and_intervals.png}
+  {准确率 RMSE、95\% 区间经验覆盖率和平均区间宽度。固定锚点的误差基于单一面板。}
+  {fig:accuracy}
+
+历史正确性锚点在 \(n=100,200\) 时取得最低 RMSE。\ors{}在其余三个实验预算下取得最低 RMSE。
+先导校准的收益也取决于后续设计。例如，\(n=500\) 时加入先导校准的模型辅助无放回
+方案的 RMSE 为 2.04，高于未校准方案的 1.98。
+
+\clearpage
+\subsection{区间表现与实际评测量}
+
+\begingroup
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\captionof{table}{\(n=500\) 时的估计误差、区间表现和实际评测量}
+\label{tab:500}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+方法 & 偏差 & 方差 & MSE & 覆盖率 & 平均区间宽度 & 平均不同题数 \\
+\midrule
+均匀无放回 & $-0.203$ & 9.792 & 9.827 & 94.79\% & 12.24 & 500.0 \\
+学科等权有放回 & 0.017 & 4.445 & 4.444 & 94.89\% & 8.29 & 487.2 \\
+先导校准的模型辅助学科等权有放回 & $-0.036$ & 2.892 & 2.893 & 94.87\% & 6.61 & 489.6 \\
+\ors & $-0.010$ & 2.568 & 2.568 & 94.96\% & 6.24 & 488.7 \\
+\bottomrule
+\end{tabular*}\par
+\smallskip
+{\footnotesize 偏差与区间宽度以百分点为单位，方差与 MSE 以百分点平方为单位。\par}
+\endgroup
+
+在 \(n=500\) 的实验中，\ors{}包含 50 道先导题，平均评测 488.7 道不同题。
+与均匀无放回相比，95\% 区间的平均宽度由 12.24 降至 6.24 个百分点，
+两者经验覆盖率均接近名义水平。图~\ref{fig:accuracy}中的五档结果表明，
+\ors{}的平均经验覆盖率在 94.7\% 至 95.2\% 之间。
+在 \(n=200\) 时，该方法以平均 198.6 道不同题获得 2.71 个百分点的 RMSE，
+低于均匀无放回评测 500 道题时的 3.13 个百分点。
+相对于上述均匀无放回设定，实际评测题数减少 60.3\%。
+
+逐模型结果揭示了误差分布的差异。\(n=500\) 时，\ors{}在 100 个目标模型中的 93 个上
+取得低于匹配学科等权方案的逐模型 RMSE。历史锚点使用固定的 496 道题，
+其绝对误差中位数为 1.36 个百分点，低于\ors{}逐模型 RMSE 的中位数 1.54。
+历史锚点绝对误差的第 90 百分位数为 3.88，高于\ors{}逐模型 RMSE 的 1.86，
+与汇总 MSE 对大误差的敏感性一致。这些分位数描述本研究的 100 个模型。
+
+\subsection{模型分差与排序}
+
+主实验比较 4,950 个模型对。对同一模型对，使用共享题目的估计分数之差衡量真实分差。
+分差方差由两个估计量的边际方差及其协方差共同决定。
+当 \(n=500\) 时，\ors{}在共享题目下的分差 RMSE 为 2.16 个百分点，
+按独立边际抽样构造的参照值为 2.27，均匀无放回共享题目的分差 RMSE 为 2.64。
+
+\begingroup
+\centering\small
+\captionof{table}{\(n=500\) 时的分差与排序表现}
+\label{tab:ranking}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+方法 & 分差 RMSE & 小分差方向准确率 & Spearman & 前十名重合率 \\
+\midrule
+均匀无放回 & 2.64 & 58.96\% & 0.948 & 84.76\% \\
+Neyman 分配 & 2.13 & 60.80\% & 0.962 & 89.32\% \\
+\ors & 2.16 & 61.00\% & 0.961 & 88.72\% \\
+\bottomrule
+\end{tabular*}\par
+\smallskip
+{\footnotesize 分差 RMSE 以百分点计。小分差定义为真实分差绝对值不超过 1 个百分点，共 550 对。\par}
+\endgroup
+
+\ors{}在真实分差绝对值超过 3 个百分点时的方向准确率为 99.53\%，
+对小分差仅为 61.00\%。在整体分差 RMSE 和排序相关性上，
+Neyman 分配略优于\ors{}。因此，面向榜单比较的预算应依据分差或排序指标单独验证。
+
+\clearpage
+\subsection{辅助预测误设与发布者留出}
+
+当 \(n=500\) 时，将模型辅助无放回方案的历史题目 logit 放大三倍并加 1，
+RMSE 从 1.98 升至 2.09 个百分点。反转历史预测顺序后，RMSE 升至 3.86。
+对\ors{}固定实际抽样概率及先导样本，仅反转辅助预测并重新校准截距，
+RMSE 从 1.60 升至 3.61，高于均匀无放回方案的 3.13。
+这一结果表明，点估计的设计无偏性与实际方差表现应分别评价。
+
+另对 31 个目标模型实施发布者留出分析。这些模型来自历史池中也出现过的 16 个发布者。
+在相同目标模型和随机种子下，将这些发布者的历史模型从训练池中排除，
+历史模型数由 295 降至 247。\(n=500\) 时，该子集上\ors{}的 RMSE
+由 1.575 升至 1.611 个百分点，均匀无放回方案两者均为 3.129 个百分点。
+该比较同时涉及历史池构成与规模的变化。
+
+\reportfigure[.91\linewidth]{04_publisher_transfer.png}
+  {发布者留出分析。两组采用相同目标模型、名义样本量和随机种子。}
+  {fig:transfer}
+
+\section{结论和讨论}
+\label{sec:discussion}
+
+本文的贡献是将历史逐题表现、目标模型的预算内先导校准和可追溯的概率抽样校正
+组织为完整的评测估计流程，并用同协议下的对照实验量化各环节的增益。
+在实际流程中，评测团队可在题库和评分规则确定后预计算题目辅助信息，
+在新模型评测时执行先导样本及第二阶段题目的推理和评分，
+最后凭实际抽样概率估计全题库准确率并报告区间。
+因此，在同一基准上开展多模型或多版本例行复评时，历史信息可复用，
+每次评测的题量可以依据误差要求进行配置。
+
+经验结果支持该流程用于固定题库上的准确率估计。在很小的预算下，固定代表题集具有竞争力。
+当任务要求区分近似并列模型时，整体准确率的误差下降提供的信息有限，
+分差精度与排序稳定性应作为单独的预算依据。
+本文的证据来自单个历史 MMLU 归档及其时间切分，发布者留出也无法完全隔离模型家族。
+题量收益来自离线重放，历史评分与预计算另计。跨任务或模型家族部署时，
+应检验辅助预测和残差风险的迁移质量，并在实际批处理及缓存配置下测量端到端延迟与成本。
+
+\clearpage
+\appendix
+\section{概率分配的推导与复现说明}
+\label{app:optimum}
+
+记 \(d_i=w_i\sqrt{a_i}\)。由柯西--施瓦茨不等式，
+\[
+  \left(\sum_{i\in A}d_i\right)^2
+  \le \left(\sum_{i\in A}\frac{d_i^2}{q_i}\right)\left(\sum_{i\in A}q_i\right)
+  = \sum_{i\in A}\frac{d_i^2}{q_i}.
+\]
+若每个 \(d_i>0\)，等号要求 \(q_i\propto d_i\)，归一化即式~\eqref{eq:optimal}。
+若仅部分 \(d_i=0\)，在严格正的概率集合中该下界为不可达的下确界，
+可令零项总概率趋于零而逼近。若所有 \(d_i=0\)，目标恒为零。
+
+数据版本、下载地址和完整性校验值保存在
+\texttt{data/processed/audit.json}。实验使用 Python 3.12，
+默认随机种子为 \texttt{20241118}，配置与汇总结果见 \texttt{results/}。
+重算结果写入 \texttt{results/recomputed/}，运行步骤见 \texttt{README.md}。
+报告所用图表由归档结果表生成。
+
+\begin{thebibliography}{9}
+\small
+\setlength{\itemsep}{3pt}
+\bibitem{helm}
+Liang, P., Bommasani, R., Lee, T., et al. (2023).
+\href{https://arxiv.org/abs/2211.09110}{Holistic evaluation of language models}.
+\textit{Transactions on Machine Learning Research}.
+
+\bibitem{neyman}
+Neyman, J. (1934).
+\href{https://doi.org/10.2307/2342192}{On the two different aspects of the representative method: The method of stratified sampling and the method of purposive selection}.
+\textit{Journal of the Royal Statistical Society}, 97(4), 558--625.
+
+\bibitem{kossen}
+Kossen, J., Farquhar, S., Gal, Y., and Rainforth, T. (2021).
+\href{https://proceedings.mlr.press/v139/kossen21a.html}{Active testing: Sample-efficient model evaluation}.
+\textit{Proceedings of the 38th International Conference on Machine Learning}, 139, 5753--5763.
+
+\bibitem{tinybenchmarks}
+Maia Polo, F., Weber, L., Choshen, L., Sun, Y., Xu, G., and Yurochkin, M. (2024).
+\href{https://proceedings.mlr.press/v235/maia-polo24a.html}{tinyBenchmarks: Evaluating LLMs with fewer examples}.
+\textit{Proceedings of the 41st International Conference on Machine Learning}, 235, 34303--34326.
+
+\bibitem{mmlu}
+Hendrycks, D., Burns, C., Basart, S., Zou, A., Mazeika, M., Song, D., and Steinhardt, J. (2021).
+\href{https://arxiv.org/abs/2009.03300}{Measuring massive multitask language understanding}.
+\textit{International Conference on Learning Representations}.
+
+\bibitem{archive}
+Maia Polo, F., et al. (2026).
+\href{https://github.com/felipemaiapolo/tinyBenchmarks/tree/e9a8b1031b0340571beb6c9ca3a27891be09a8fd}{tinyBenchmarks: 评测数据归档与训练教程}.
+GitHub，提交 \texttt{e9a8b10}。
+
+\bibitem{leaderboard}
+Hugging Face (2023).
+\href{https://huggingface.co/blog/open-llm-leaderboard-mmlu}{What's going on with the Open LLM Leaderboard?}
+Open LLM Leaderboard 评测协议说明。
+
+\bibitem{ppi}
+Angelopoulos, A. N., Bates, S., Fannjiang, C., Jordan, M. I., and Zrnic, T. (2023).
+\href{https://doi.org/10.1126/science.adi6000}{Prediction-powered inference}.
+\textit{Science}, 382(6671), 669--674.
+
+\bibitem{hansenhurwitz}
+Hansen, M. H. and Hurwitz, W. N. (1943).
+\href{https://doi.org/10.1214/aoms/1177731356}{On the theory of sampling from finite populations}.
+\textit{The Annals of Mathematical Statistics}, 14(4), 333--362.
+\end{thebibliography}
+\end{document}

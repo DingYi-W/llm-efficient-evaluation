@@ -1,0 +1,15 @@
+.deps/
+.venv/
+tmp/
+__pycache__/
+data/raw/
+data/processed/*.npz
+results/smoke/
+results/recomputed/
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.synctex.gz
+docs/llm_subsampling_report.pdf
+/llm_subsampling_report.*
+/texput.log

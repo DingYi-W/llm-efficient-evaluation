@@ -1,0 +1,24 @@
+{
+  "source_url": "https://raw.githubusercontent.com/felipemaiapolo/tinyBenchmarks/e9a8b1031b0340571beb6c9ca3a27891be09a8fd/tutorials/data/lb.pickle",
+  "sha256": "34f44d6a819512ef74d00a95288d252fa679288a10ca167cd97fdbc3aae66437",
+  "upstream_commit": "e9a8b1031b0340571beb6c9ca3a27891be09a8fd",
+  "archive_keys": [
+    "data",
+    "models"
+  ],
+  "matrix_shape": [
+    395,
+    14042
+  ],
+  "subjects": 57,
+  "min_subject_size": 100,
+  "max_subject_size": 1534,
+  "missing_scores": 0,
+  "non_binary_scores": 0,
+  "target_models": 100,
+  "historical_models": 295,
+  "cross_split_identical_response_vectors": 0,
+  "within_target_identical_response_vectors": 0,
+  "split_rule": "Official training_irt.ipynb row order: first 100 newer, remaining 295 historical",
+  "estimand": "Equal-weight mean of the 57 within-subject accuracies"
+}
